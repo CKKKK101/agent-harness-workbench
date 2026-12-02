@@ -4,14 +4,25 @@ import json
 
 import httpx
 
-from harness_workbench.fixtures import DEMO_PROMPT, demo_files
 
-
-def test_compatible_api_round_trip(service, monkeypatch):
+def test_compatible_api_round_trip_locates_file_from_search(service, monkeypatch):
     import langchain_openai
 
     real_class = langchain_openai.ChatOpenAI
     requests = []
+    implementation = "lib/settlement_rules.py"
+    test_file = "test_checkout.py"
+    files = {
+        implementation: (
+            "# Settlement policy\n\ndef payable_total(price, fee):\n    return price - fee\n"
+        ),
+        "lib/presentation.py": "def render_price(price):\n    return f'{price:.2f}'\n",
+        test_file: (
+            "import unittest\nfrom lib.settlement_rules import payable_total\n\n"
+            "class CheckoutTests(unittest.TestCase):\n"
+            "    def test_fee(self):\n        self.assertEqual(payable_total(12, 3), 15)\n"
+        ),
+    }
 
     def reply(request: httpx.Request):
         assert request.url.path == "/v1/chat/completions"
@@ -19,20 +30,35 @@ def test_compatible_api_round_trip(service, monkeypatch):
         requests.append(payload)
         tool_results = [m for m in payload["messages"] if m["role"] == "tool"]
         if not tool_results:
-            name, arguments = "inspect_file", {"path": "calculator.py"}
+            name, arguments = "search_code", {"query": "def payable_total"}
         elif len(tool_results) == 1:
-            inspected = json.loads(tool_results[-1]["content"])
+            hits = json.loads(tool_results[-1]["content"])["matches"]
+            assert len(hits) == 1
+            hit = hits[0]
+            assert hit["path"] == implementation
             name, arguments = (
-                "replace_text",
+                "inspect_file",
                 {
-                    "path": "calculator.py",
-                    "expected_sha256": inspected["sha256"],
-                    "old": "return a - b",
-                    "new": "return a + b",
+                    "path": hit["path"],
+                    "start_line": hit["line"],
+                    "end_line": hit["line"] + 1,
                 },
             )
         elif len(tool_results) == 2:
-            name, arguments = "run_tests", {"target": "test_calculator.py"}
+            inspected = json.loads(tool_results[-1]["content"])
+            assert inspected["start_line"] == 3
+            assert inspected["content"].startswith("def payable_total")
+            name, arguments = (
+                "replace_text",
+                {
+                    "path": inspected["path"],
+                    "expected_sha256": inspected["sha256"],
+                    "old": "return price - fee",
+                    "new": "return price + fee",
+                },
+            )
+        elif len(tool_results) == 3:
+            name, arguments = "run_tests", {"target": test_file}
         else:
             name, arguments = None, {}
         message = {"role": "assistant", "content": "Done" if not name else None}
@@ -71,11 +97,17 @@ def test_compatible_api_round_trip(service, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "fixture-not-a-secret")
         monkeypatch.setenv("OPENAI_MODEL", "fixture-api-model")
         monkeypatch.setenv("OPENAI_BASE_URL", "https://fixture.invalid/v1")
-        task = service.create_task(DEMO_PROMPT, demo_files(), mode="openai")
+        task = service.create_task(
+            "At checkout, a service fee should increase the payable amount.", files, mode="openai"
+        )
         final = service.run_sync(task["id"])
     assert final["status"] == "succeeded"
-    assert len(requests) == 4
+    assert service.files(task["id"]) == files | {
+        implementation: files[implementation].replace("price - fee", "price + fee")
+    }
+    assert len(requests) == 5
     assert {tool["function"]["name"] for tool in requests[0]["tools"]} == {
+        "search_code",
         "inspect_file",
         "replace_text",
         "run_tests",

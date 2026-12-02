@@ -212,6 +212,7 @@
     }));
     return {
       names, completed,
+      search: completed.filter((e) => e.name === "search_code").at(-1),
       read: completed.filter((e) => e.name === "inspect_file").at(-1),
       edit: completed.filter((e) => e.name === "replace_text").at(-1),
       test: completed.filter((e) => e.name === "harness_acceptance").at(-1)
@@ -220,9 +221,11 @@
     };
   }
   function renderTrace() {
-    const { read, edit, test, verification } = getToolData();
+    const { search, read, edit, test, verification } = getToolData();
     const stages = [
-      { title: "读取源码", note: "检索业务代码，获取待修改文件的版本。", event: read,
+      ...(search ? [{ title: "搜索代码", event: search, done: true,
+        detail: `「${search.result.query}」· ${search.result.matches.length} 处匹配${search.result.truncated ? "（结果已截取）" : ""}` }] : []),
+      { title: "读取源码", note: "读取相关代码，获取待修改文件的版本。", event: read,
         done: Boolean(read), detail: read ? `${read.result.path} · 已读取源码与文件版本` : null },
       { title: "应用修复", note: "根据问题修改代码，并记录执行结果。", event: edit,
         done: Boolean(edit), detail: edit ? (edit.result.reconciled ? "已确认先前修改，恢复时未重复写入" : `${edit.result.path} · 已保存修改结果`) : null },

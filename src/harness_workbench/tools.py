@@ -18,8 +18,10 @@ from .faults import FaultInjector, RecoveryConflict, UncertainExecution
 from .store import Store, encode
 from .test_manifest import framework, is_test, manifest, protected
 
-TOOL_NAMES = {"inspect_file", "replace_text", "run_tests"}
+TOOL_NAMES = {"search_code", "inspect_file", "replace_text", "run_tests"}
 MAX_FILE_BYTES = 256_000
+MAX_SEARCH_RESULTS = 20
+SEARCH_SNIPPET_CHARS = 180
 WORKSPACE_EXCLUSIONS = {"__pycache__", ".pytest_cache", ".ruff_cache"}
 INTERNAL_PATHS = {".git", ".env", ".workbench"}
 
@@ -147,10 +149,12 @@ class ToolRunner:
                     f"{args['path']} matches neither the saved before nor after hash; "
                     "manual changes were preserved. Create a new task after inspection."
                 )
-        elif name == "inspect_file":
+        elif name == "search_code":
             self.store.tool_started(self.task_id, call_id)
-            data = read_bytes(safe_path(self.workspace, args["path"]))
-            result = {"path": args["path"], "sha256": digest(data), "content": data.decode("utf-8")}
+            result = self._search(prepared)
+        elif name == "inspect_file":
+            result = self._inspect(args)
+            self.store.tool_started(self.task_id, call_id)
         else:
             self.store.tool_started(self.task_id, call_id)
             self.faults.hit("after_test_started")
@@ -162,16 +166,32 @@ class ToolRunner:
         return result
 
     def _prepare(self, name: str, args: dict) -> dict:
+        if name == "search_code":
+            query = args["query"].strip()
+            if not query or len(query) > 120 or "\n" in query or "\r" in query:
+                raise ValueError("Search query must contain 1–120 characters on one line")
+            max_results = args.get("max_results", 12)
+            if not 1 <= max_results <= MAX_SEARCH_RESULTS:
+                raise ValueError("max_results must be between 1 and 20")
+            under = args.get("under", "").rstrip("/")
+            if args.get("under"):
+                scope = safe_path(self.workspace, args["under"])
+                under = scope.relative_to(self.workspace.resolve()).as_posix()
+            return {"query": query, "under": under, "max_results": max_results}
         if name == "run_tests":
             target = args["target"]
             if not is_test(target):
                 raise ValueError("target must be one relative test_*.py or *_test.py path")
             safe_path(self.workspace, target).stat()
             return {"fingerprint": workspace_digest(self.workspace)}
+        if name == "inspect_file":
+            start, end = args.get("start_line"), args.get("end_line")
+            if (start is not None and start < 1) or (end is not None and end < (start or 1)):
+                raise ValueError("Use a valid 1-based inclusive line range")
+            safe_path(self.workspace, args["path"]).stat()
+            return {}
         path = safe_path(self.workspace, args["path"])
         before = read_bytes(path)
-        if name == "inspect_file":
-            return {}
         if protected(args["path"]):
             raise ValueError("Test fixtures are read-only; fix application code instead")
         if digest(before) != args["expected_sha256"]:
@@ -187,6 +207,53 @@ class ToolRunner:
             "after_hash": digest(after),
             "content": after.decode("utf-8"),
             "result": {"path": args["path"], "sha256": digest(after), "changed": before != after},
+        }
+
+    def _search(self, prepared: dict) -> dict:
+        query, under, limit = (prepared[k] for k in ("query", "under", "max_results"))
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+        matches = []
+        skipped = 0
+        # The import already bounds file count and excludes local credentials.
+        # Search current contents, since a previous edit may have changed a hit.
+        for name in sorted(self.store.source_files(self.task_id)):
+            if under and name != under and not name.startswith(under + "/"):
+                continue
+            try:
+                source = read_bytes(safe_path(self.workspace, name)).decode("utf-8")
+            except (OSError, ValueError):
+                skipped += 1
+                continue
+            for line_number, line in enumerate(source.splitlines(), 1):
+                match = pattern.search(line)
+                if match is None:
+                    continue
+                if len(matches) == limit:
+                    return {
+                        "query": query, "matches": matches, "truncated": True, "skipped": skipped
+                    }
+                start = max(0, match.end() - SEARCH_SNIPPET_CHARS + 30)
+                snippet = line[start : start + SEARCH_SNIPPET_CHARS]
+                matches.append({"path": name, "line": line_number, "text": snippet})
+        return {"query": query, "matches": matches, "truncated": False, "skipped": skipped}
+
+    def _inspect(self, args: dict) -> dict:
+        data = read_bytes(safe_path(self.workspace, args["path"]))
+        content = data.decode("utf-8")
+        result = {"path": args["path"], "sha256": digest(data)}
+        start, end = args.get("start_line"), args.get("end_line")
+        if start is None and end is None:
+            return result | {"content": content}
+        lines = content.splitlines(keepends=True)
+        first = start or 1
+        if first > len(lines):
+            raise ValueError(f"Start line exceeds the file length ({len(lines)} lines)")
+        last = min(end or first + 79, len(lines))
+        return result | {
+            "content": "".join(lines[first - 1 : last]),
+            "start_line": first,
+            "end_line": last,
+            "total_lines": len(lines),
         }
 
     def acceptance(self, original: dict[str, str]) -> dict:

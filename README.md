@@ -12,7 +12,7 @@
 |---|---|
 | 项目导入与测试发现 | 文件夹或公开 GitHub 默认分支快照，保留目录，静态发现 unittest / pytest 测试 |
 | 无测试项目验收 | Agent 提出候选测试，用户检查预期行为及代码并确认，冻结为任务验收基线 |
-| 代码修复闭环 | 读取文件、精确替换、执行 unittest / pytest，将工具结果返回 Agent |
+| 代码修复闭环 | 在项目快照中搜索代码、按行读取、精确替换、执行 unittest / pytest，将工具结果返回 Agent |
 | 任务中断恢复 | LangGraph Checkpoint 恢复图状态，工具日志核对实际操作 |
 | 文件修改恢复 | 修改前后 SHA256 对账，识别未执行、已生效与外部冲突 |
 | 重复调用防护 | 以 `(task_id, tool_call_id)` 关联调用，复用已保存的成功结果 |
@@ -103,7 +103,7 @@ Agent 编排采用 Deep Agents 0.7.32 与 LangGraph。项目应用代码实现�
 create_deep_agent(
     model=create_model(mode),
     system_prompt=SYSTEM_PROMPT,
-    tools=[inspect_file, replace_text, run_tests],
+    tools=[search_code, inspect_file, replace_text, run_tests],
     middleware=[BudgetContextMiddleware(runner, settings), JournalMiddleware(runner)],
     checkpointer=checkpointer,
 )
@@ -163,13 +163,16 @@ tools
 
 | 工具 | 参数 | 行为 |
 |---|---|---|
-| `inspect_file` | `path` | 返回 UTF-8 内容和 SHA256 |
+| `search_code` | `query, under?, max_results?` | 在导入文件中搜索字面文本，返回相对路径、行号和片段，每次最多 20 条 |
+| `inspect_file` | `path, start_line?, end_line?` | 读取全文或行区间，返回原文及整文件 SHA256 |
 | `replace_text` | `path, expected_sha256, old, new` | 校验版本，要求旧文本恰好出现一次，持久化后执行替换 |
 | `run_tests` | `target` | 接收相对 test_*.py / *_test.py 路径（含 tests/），返回退出码、测试数量、输出与指纹 |
 
 可修正的参数或路径错误返回 `recoverable_input_error`，让模型调整调用。恢复冲突与未知执行结果向外传播，将任务设为 `blocked`。
 
-### 一次完整消息流
+任务创建时，Harness 把工作区文件清单加到用户需求之后。真实模型根据故障描述和测试线索选择搜索词，再读取相关实现确认修改位置。运行轨迹会展示实际执行的搜索。文件哈希用来确认编辑对应读到的版本，最终验收用原始完整测试清单检查行为。
+
+### 演示模式的消息流
 
 ```text
 HumanMessage：修复 add 函数，并执行测试
@@ -183,6 +186,18 @@ AIMessage：最终说明
 ```
 
 这描述示例轨迹，而非固定节点链。真实模型可在工具约束内重新读取、调整修改或根据测试失败继续处理。默认 `recursion_limit=40` 限制图执行深度。
+
+### 验证模型能否找对文件
+
+评测包含三个合成的多文件 Python 项目，故障涉及附加费用、阈值边界和去重顺序。任务描述从现象出发，预期修改路径与参考修复仅供评测使用。每例先确认原始测试失败、参考修复后通过，再记录模型实际搜索、读取、修改和独立验收的结果。通过条件包含读取预期文件、只改预期文件以及通过完整测试。
+
+```powershell
+uv run python scripts/evaluate_code_location.py --check-fixtures
+# 在 .env 中配置模型后运行
+uv run python scripts/evaluate_code_location.py --output artifacts/code-location-live.json
+```
+
+本机已检查三组用例的测试基线，并通过了模拟接口驱动的多文件修复流程。真实模型评测需要有效的模型配置，目前没有实测成绩。
 
 ## Checkpoint 与恢复入口
 

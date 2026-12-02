@@ -36,6 +36,11 @@ try {
   const failed = await create(String.raw`files = demo_files() | {"test_other.py": "import unittest\nclass Other(unittest.TestCase):\n    def test_failure(self): self.fail('full suite failure')\n"}
 module.demo_files = lambda: files
 t = s.create_task("Repair calculator and run all tests", files, mode="demo")
+from pathlib import Path
+from harness_workbench.faults import FaultInjector
+from harness_workbench.tools import ToolRunner
+runner = ToolRunner(s.store, t["id"], Path(s.store.task(t["id"])["workspace"]), FaultInjector(s.store, t["id"]))
+runner.execute("ui-search", "search_code", {"query": "def add"})
 print(json.dumps(s.run_sync(t["id"])))`);
   assert.equal(failed.status, "failed");
   const page = await browser.newPage();
@@ -43,6 +48,9 @@ print(json.dumps(s.run_sync(t["id"])))`);
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(base, { waitUntil: "networkidle" });
   await page.waitForFunction((id) => document.querySelector("#task-id-label").textContent.includes(id), failed.id.slice(0, 8).toUpperCase());
+  await page.getByRole("heading", { name: "搜索代码" }).waitFor();
+  assert.match(await page.locator("#trace-list").innerText(), /「def add」· 1 处匹配/);
+  checks.push("execution trace displays a recorded code search and its match count");
   await page.locator("#tab-tests").click();
   assert.match(await page.locator("#test-output").innerText(), /full suite failure/);
   assert.match(await page.locator("#test-summary").innerText(), /4 TESTS \/ NOT VERIFIED/);
