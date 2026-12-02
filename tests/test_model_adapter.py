@@ -106,6 +106,10 @@ def test_compatible_api_round_trip_locates_file_from_search(service, monkeypatch
         implementation: files[implementation].replace("price - fee", "price + fee")
     }
     assert len(requests) == 5
+    llm = service.telemetry.report(task["id"])["llm"]
+    assert llm["count"] == llm["usage_reported"] == 5
+    assert (llm["input_tokens"], llm["output_tokens"], llm["total_tokens"]) == (50, 25, 75)
+    assert llm["mean_ms"] > 0
     assert {tool["function"]["name"] for tool in requests[0]["tools"]} == {
         "search_code",
         "inspect_file",

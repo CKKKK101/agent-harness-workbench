@@ -19,6 +19,7 @@ class Settings:
     context_output_reserve: int = 2048
     context_memory_tokens: int = 1800
     context_recent_turns: int = 2
+    otlp_traces_endpoint: str | None = None
 
     def __post_init__(self):
         if self.context_max_tokens <= self.context_output_reserve + 512:
@@ -42,4 +43,5 @@ class Settings:
             context_output_reserve=int(os.getenv("WORKBENCH_CONTEXT_OUTPUT_RESERVE", "2048")),
             context_memory_tokens=int(os.getenv("WORKBENCH_CONTEXT_MEMORY_TOKENS", "1800")),
             context_recent_turns=int(os.getenv("WORKBENCH_CONTEXT_RECENT_TURNS", "2")),
+            otlp_traces_endpoint=os.getenv("WORKBENCH_OTLP_TRACES_ENDPOINT") or None,
         )

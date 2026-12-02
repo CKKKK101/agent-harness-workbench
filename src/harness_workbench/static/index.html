@@ -105,6 +105,13 @@
           <div class="execution-meta"><span class="mono" id="task-id-label">尚未选择任务</span><span id="task-time-label">—</span><button class="text-button" id="copy-task-id" hidden aria-label="复制任务编号"><span data-icon="copy"></span></button></div>
           <p id="context-info" class="context-info" hidden></p>
           <div class="trace-list" id="trace-list"></div>
+          <details class="telemetry" id="telemetry-panel">
+            <summary>可观测性 · Trace 与指标</summary>
+            <div class="telemetry-controls"><code id="telemetry-trace">—</code><button class="text-button" id="refresh-telemetry">刷新指标</button></div>
+            <p id="telemetry-status" role="status">选择一个任务后查看。</p>
+            <dl id="telemetry-metrics"></dl>
+            <ol id="telemetry-spans" aria-label="追踪明细"></ol>
+          </details>
           <div class="execution-bottom"><span class="live-label" id="live-label"><i class="small-dot"></i><span>执行记录将显示在这里</span></span><button class="text-button" id="show-events">查看执行事件<span data-icon="arrow-right"></span></button></div>
           <div class="result-banner" id="result-banner" hidden></div>
           <div class="recovery-actions" id="recovery-actions" hidden><p id="recovery-explanation"></p><label id="retry-tests-label" hidden><input type="checkbox" id="retry-tests">我已检查测试副作用，允许重新执行测试</label><button class="button secondary" id="resume-button"><span data-icon="refresh"></span>恢复任务</button></div>

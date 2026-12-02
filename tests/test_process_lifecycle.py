@@ -106,6 +106,9 @@ def test_worker_death_cleans_live_test_tree_before_safe_resume(
         final = service.run_sync(task["id"], retry_uncertain_tests=True)
         assert final["status"] == "succeeded"
         assert final["metrics"]["file_write_attempts"] == 1
+        report = service.telemetry.report(task["id"])
+        assert report["tools"]["retries"] == int(phase == "agent")
+        assert report["recovery"]["success_rate"] == 0.5
         record_property("phase", phase)
         record_property("worker_exit", 86)
         record_property("live_test_and_descendant_stopped", True)

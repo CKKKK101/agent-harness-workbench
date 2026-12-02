@@ -20,6 +20,7 @@ from .memory import MemoryBank, validate_scope
 from .models import create_model
 from .projects import MAX_PROJECT_BYTES, MAX_PROJECT_FILES, ProjectImports
 from .store import Store
+from .telemetry import Telemetry, observe, outcome
 from .test_manifest import manifest
 from .tools import MAX_FILE_BYTES, ToolRunner, excluded_path, safe_path, workspace_digest
 
@@ -35,6 +36,7 @@ class TaskService:
         self.settings = settings
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = Store(settings.data_dir / "application.sqlite")
+        self.telemetry = self.store.telemetry = Telemetry(self.store, settings.otlp_traces_endpoint)
         self.memory = MemoryBank(self.store)
         self.projects = ProjectImports(self.store)
         self.pool = ThreadPoolExecutor(
@@ -55,6 +57,7 @@ class TaskService:
             try:
                 with self._lock(task["id"]).acquire(timeout=0):
                     if self.store.task(task["id"])["status"] == "running":
+                        self.telemetry.abandon(task["id"])
                         self.store.set_status(
                             task["id"],
                             "interrupted",
@@ -210,6 +213,16 @@ class TaskService:
 
     def _execute(self, task_id: str, *, hard_crash=False, retry_uncertain_tests=False):
         task = self.store.task(task_id)
+        if task["attempts"] > 1:
+            self.telemetry.abandon(task_id)
+        with observe(self.store, task_id, "task.attempt", {"attempt": task["attempts"]}) as span:
+            try:
+                self._execute_attempt(task, hard_crash, retry_uncertain_tests)
+            finally:
+                outcome(span, self.store.task(task_id)["status"])
+
+    def _execute_attempt(self, task, hard_crash, retry_uncertain_tests):
+        task_id = task["id"]
         workspace = Path(task["workspace"])
         faults = FaultInjector(self.store, task_id, hard=hard_crash)
         runner = ToolRunner(
@@ -255,7 +268,10 @@ class TaskService:
             raise
 
     def _finalize(self, task_id: str, workspace: Path, result: dict, *, runner: ToolRunner):
-        evidence = runner.acceptance(self.store.source_files(task_id))
+        with observe(self.store, task_id, "task.acceptance") as span:
+            evidence = runner.acceptance(self.store.source_files(task_id))
+            span.set_attribute("test.count", evidence.get("tests_run", 0))
+            outcome(span, "succeeded" if evidence.get("verified") else "failed")
         verified = evidence.get("verified") and evidence.get("fingerprint") == workspace_digest(
             workspace
         )
@@ -307,6 +323,7 @@ class TaskService:
 
     def close(self):
         self.pool.shutdown(wait=True, cancel_futures=True)
+        self.telemetry.provider.shutdown()
 
     def diff(self, task_id: str) -> dict:
         before = self.store.source_files(task_id)

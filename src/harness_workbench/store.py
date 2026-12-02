@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .telemetry import observe, outcome, tool_counter
+
 
 def encode(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
@@ -17,6 +19,7 @@ def encode(value: Any) -> str:
 class Store:
     def __init__(self, path: Path):
         self.path = path
+        self.telemetry = None
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript("""
@@ -113,7 +116,9 @@ class Store:
                 db.execute(
                     "INSERT INTO task_acceptance VALUES (?,?)", (task_id, encode(acceptance))
                 )
-        self.event(task_id, "task.created", {"model_mode": mode})
+        with observe(self, task_id, "task.state", {"task.status": "queued"}) as span:
+            self.event(task_id, "task.created", {"model_mode": mode})
+            outcome(span, "succeeded")
 
     def acceptance(self, task_id: str) -> dict | None:
         with self.connect() as db:
@@ -148,13 +153,15 @@ class Store:
             return [dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY created_at DESC")]
 
     def set_status(self, task_id: str, status: str, *, result=None, error=None):
-        with self.connect() as db:
-            db.execute(
-                "UPDATE tasks SET status=?,result=?,error=?,updated_at=?,"
-                "attempts=attempts+? WHERE id=?",
-                (status, result, error, time.time(), int(status == "running"), task_id),
-            )
-        self.event(task_id, f"task.{status}", {"error": error})
+        with observe(self, task_id, "task.state", {"task.status": status}) as span:
+            with self.connect() as db:
+                db.execute(
+                    "UPDATE tasks SET status=?,result=?,error=?,updated_at=?,"
+                    "attempts=attempts+? WHERE id=?",
+                    (status, result, error, time.time(), int(status == "running"), task_id),
+                )
+            self.event(task_id, f"task.{status}", {"error": error})
+            outcome(span, "succeeded")
 
     def event(self, task_id: str, kind: str, payload: dict):
         with self.connect() as db:
@@ -196,11 +203,16 @@ class Store:
 
     def tool_started(self, task_id: str, call_id: str):
         with self.connect() as db:
+            started = db.execute(
+                "SELECT executions FROM tool_calls WHERE task_id=? AND call_id=?",
+                (task_id, call_id),
+            ).fetchone()
             db.execute(
                 "UPDATE tool_calls SET state='started',executions=executions+1,updated_at=? "
-                "WHERE task_id=? AND call_id=?",
-                (time.time(), task_id, call_id),
+                "WHERE task_id=? AND call_id=?", (time.time(), task_id, call_id),
             )
+        if started and started["executions"]:
+            tool_counter("tool.retries")
 
     def tool_done(self, task_id: str, call_id: str, result: dict):
         with self.connect() as db:
@@ -218,6 +230,7 @@ class Store:
                 (time.time(), task_id, call_id),
             )
         self.event(task_id, "tool.reused", {"call_id": call_id, "reason": reason})
+        tool_counter("tool.reuses")
 
     def consume_fault(self, task_id: str, point: str) -> bool:
         with self.connect() as db:

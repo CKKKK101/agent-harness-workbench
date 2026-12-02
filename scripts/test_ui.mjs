@@ -37,6 +37,16 @@ try {
   assert.equal(await page.locator("#trace-list .trace-step.done").count(), 4);
   check("create demo, complete four stages, and render real source diff");
 
+  await page.locator("#telemetry-panel summary").click();
+  await page.waitForFunction(() => /^Trace ID [0-9a-f]{32}$/.test(
+    document.querySelector("#telemetry-trace").textContent,
+  ));
+  assert.match(await page.locator("#telemetry-metrics").innerText(), /4 次 · 平均/);
+  assert.match(await page.locator("#telemetry-metrics").innerText(), /0\/4 次有用量/);
+  assert.match(await page.locator("#telemetry-spans").innerText(), /agent\.tool · replace_text/);
+  await page.locator("#telemetry-panel summary").click();
+  check("observability shows the task trace, model usage availability and recorded spans");
+
   await page.locator("#file-select").selectOption("test_calculator.py");
   assert.equal(await page.locator("#diff-summary").innerText(), "未修改");
   await page.locator("#file-select").selectOption("calculator.py");

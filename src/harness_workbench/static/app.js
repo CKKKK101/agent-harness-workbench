@@ -469,6 +469,46 @@
     renderCode();
   }
   function stopStream() { state.source?.close(); state.source = null; }
+  let telemetryRequest = 0;
+  const percent = (n) => n == null ? "—" : `${(n * 100).toFixed(1)}%`;
+  const millis = (n) => n == null ? "—" : `${Math.round(n)} ms`;
+
+  async function renderTelemetry() {
+    if (!$("telemetry-panel").open) return;
+    const task = state.task;
+    const request = ++telemetryRequest;
+    const status = $("telemetry-status");
+    const metrics = $("telemetry-metrics");
+    const spans = $("telemetry-spans");
+    metrics.replaceChildren(); spans.replaceChildren(); $("telemetry-trace").textContent = "—";
+    if (!task) { status.textContent = "选择一个任务后查看。"; return; }
+    status.textContent = "正在加载指标…";
+    try {
+      const [trace, overview] = await Promise.all([
+        api(`/tasks/${task.id}/trace`), api(`/observability?mode=${encodeURIComponent(task.model_mode)}`),
+      ]);
+      if (request !== telemetryRequest || task.id !== state.selectedId) return;
+      $("telemetry-trace").textContent = trace.trace_id ? `Trace ID ${trace.trace_id}` : "—";
+      status.textContent = trace.trace_id ? "本任务指标 · 全局比率按当前模型模式统计" : "此任务没有追踪数据。";
+      const { llm, tools, tasks, retrieval, recovery } = trace;
+      for (const [label, value] of [
+        ["模型调用", `${llm.count} 次 · 平均 ${millis(llm.mean_ms)}`],
+        ["模型 Token", `${llm.total_tokens ?? "—"}（${llm.usage_reported}/${llm.count} 次有用量）`],
+        ["工具调用", `${tools.count} 次 · 成功 ${percent(tools.success_rate)} · 失败 ${percent(tools.failure_rate)}`],
+        ["工具重试", `${tools.retries} 次 · 复用 ${tools.reuses} 次`],
+        ["Agent 步数", `${tasks.steps} 步 · 全局完成率 ${percent(overview.tasks.completion_rate)}`],
+        ["记忆检索", `${retrieval.hits}/${retrieval.observed} 次命中 · ${percent(retrieval.hit_rate)}`],
+        ["异常恢复", `${recovery.count} 次 · 平均 ${millis(recovery.mean_ms)} · 全局成功率 ${percent(overview.recovery.success_rate)}`],
+      ]) metrics.append(el("dt", "", label), el("dd", "", value));
+      for (const span of trace.spans) {
+        const detail = span.attributes["tool.name"] || span.attributes["task.status"] || "";
+        const result = span.attributes.outcome || (span.end_ns ? "" : "运行中");
+        spans.append(el("li", "", [span.name, detail, result, millis(span.duration_ms)].filter(Boolean).join(" · ")));
+      }
+    } catch (error) {
+      if (request === telemetryRequest && task.id === state.selectedId) status.textContent = error.message;
+    }
+  }
   async function allEvents(taskId) {
     let cursor = 0; const events = [];
     while (true) {
@@ -497,6 +537,7 @@
       state.task = task; state.events = events; state.diff = diff;
       state.tasks = state.tasks.map((entry) => entry.id === taskId ? task : entry);
       renderExecution(); renderDiff(); renderStats(); renderHistory();
+      void renderTelemetry();
       if (connect && !TERMINAL.has(task.status)) subscribe(taskId, generation);
     } catch (error) { if (generation === state.generation) toast(error.message, true); }
   }
@@ -737,6 +778,8 @@
     catch (error) { toast(error.message, true); }
   }
   function bindEvents() {
+    $("telemetry-panel").addEventListener("toggle", () => { void renderTelemetry(); });
+    $("refresh-telemetry").addEventListener("click", () => { void renderTelemetry(); });
     document.querySelector(".brand").addEventListener("click", () => setView("workspace"));
     $("workspace-info").addEventListener("click", () => showDialog("个人工作空间", "LOCAL WORKSPACE", [
       el("div", "dialog-status", `已保存 ${state.tasks.length} 个任务`),

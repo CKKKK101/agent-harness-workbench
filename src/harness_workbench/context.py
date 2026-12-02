@@ -14,6 +14,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from .faults import RecoveryConflict
 from .memory import MemoryBank
 from .store import encode
+from .telemetry import observe, outcome
 from .tools import TOOL_NAMES, workspace_digest
 
 
@@ -120,7 +121,17 @@ class ContextProjector:
         task = self.store.task(self.runner.task_id)
         protected, turns = split_turns(messages)
         facts = self.facts(task)
-        recall = self.memory.recall(task["memory_scope"], task["prompt"], self.runner.workspace)
+        scope = task["memory_scope"]
+        if scope:
+            with observe(self.store, task["id"], "agent.retrieval") as span:
+                recall = self.memory.recall(scope, task["prompt"], self.runner.workspace)
+                span.set_attribute("retrieval.hit", int(bool(recall["selected"])))
+                span.set_attribute("retrieval.results", len(recall["selected"]))
+                strategy = recall.get("retrieval", {}).get("used", "none")
+                span.set_attribute("retrieval.strategy", strategy)
+                outcome(span, "succeeded")
+        else:
+            recall = self.memory.recall(scope, task["prompt"], self.runner.workspace)
         schemas = [convert_to_openai_tool(tool) for tool in (tools or [])]
         system_data = system.model_dump(mode="json") if system is not None else None
         limit = self.settings.context_max_tokens - self.settings.context_output_reserve

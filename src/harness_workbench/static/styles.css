@@ -195,6 +195,14 @@
   .execution-meta > span:nth-child(2) { margin-left: auto; font-family: var(--mono); }
   .execution-meta .text-button { margin: 0 0 0 -5px; }
   .execution-meta .text-button svg { width: 10px; height: 10px; }
+  .telemetry { margin: 8px 21px 16px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+  .telemetry summary { cursor: pointer; font-weight: 600; }
+  .telemetry-controls { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 9px; }
+  .telemetry code { overflow-wrap: anywhere; }
+  .telemetry dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 7px 10px; }
+  .telemetry dd { margin: 0; overflow-wrap: anywhere; }
+  .telemetry ol { max-height: 210px; overflow: auto; padding-left: 22px; }
+  .telemetry li { margin-bottom: 4px; overflow-wrap: anywhere; }
   .trace-list { padding: 10px 23px 12px; }
   .trace-step { display: flex; position: relative; gap: 12px; padding: 0 0 17px; }
   .trace-step:last-child { padding-bottom: 0; }

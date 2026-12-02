@@ -11,6 +11,7 @@ from .config import Settings
 from .context import BudgetContextMiddleware
 from .models import create_model
 from .store import encode
+from .telemetry import model_usage, observe, outcome
 from .tools import TOOL_NAMES, ToolRunner
 
 
@@ -54,8 +55,9 @@ TOOL_SCHEMAS = {tool.name: tool.args_schema for tool in WORKBENCH_TOOLS}
 class JournalMiddleware(AgentMiddleware):
     """Restrict the tool surface, journal effects, and recover stable tool call IDs."""
 
-    def __init__(self, runner: ToolRunner):
+    def __init__(self, runner: ToolRunner, mode: str):
         self.runner = runner
+        self.mode = mode
 
     def wrap_model_call(self, request, handler):
         selected = [
@@ -65,17 +67,41 @@ class JournalMiddleware(AgentMiddleware):
         ]
         # Built-in shell/file/subagent tools are intentionally not exposed in this profile.
         # Their effects must not bypass this application's recovery protocol.
-        response = handler(request.override(tools=selected))
+        with observe(
+            self.runner.store,
+            self.runner.task_id,
+            "agent.model",
+            {
+                "model.mode": self.mode,
+            },
+        ) as span:
+            response = handler(request.override(tools=selected))
+            model_usage(span, response)
+            outcome(span, "succeeded")
         self.runner.store.event(self.runner.task_id, "model.completed", {"mode": "graph"})
         return response
 
     def wrap_tool_call(self, request, handler):
         call = request.tool_call
+        name = call["name"] if call["name"] in TOOL_NAMES else "unknown"
+        with observe(
+            self.runner.store,
+            self.runner.task_id,
+            "agent.tool",
+            {
+                "tool.name": name,
+            },
+        ) as span:
+            return self._tool_call(call, span)
+
+    def _tool_call(self, call, span):
         try:
             if call["name"] not in TOOL_SCHEMAS:
                 raise ValueError(f"Tool not enabled: {call['name']}")
-            arguments = TOOL_SCHEMAS[call["name"]].model_validate(call["args"]).model_dump(
-                exclude_unset=True
+            arguments = (
+                TOOL_SCHEMAS[call["name"]]
+                .model_validate(call["args"])
+                .model_dump(exclude_unset=True)
             )
             result = self.runner.execute(call["id"], call["name"], arguments)
         except (ValueError, FileNotFoundError, UnicodeError) as exc:
@@ -85,6 +111,9 @@ class JournalMiddleware(AgentMiddleware):
             self.runner.store.event(
                 self.runner.task_id, "tool.input_error", {"call_id": call["id"], "error": str(exc)}
             )
+        outcome(
+            span, "failed" if "error" in result or result.get("verified") is False else "succeeded"
+        )
         return ToolMessage(content=encode(result), tool_call_id=call["id"], name=call["name"])
 
 
@@ -113,7 +142,7 @@ If old file text was omitted, inspect_file again; do not invent text or reuse st
 
 def build_agent(mode: str, runner: ToolRunner, checkpointer, settings: Settings | None = None):
     settings = settings or Settings(data_dir=runner.store.path.parent)
-    middleware = [JournalMiddleware(runner)]
+    middleware = [JournalMiddleware(runner, mode)]
     if settings.context_enabled:
         middleware.insert(0, BudgetContextMiddleware(runner, settings))
     return create_deep_agent(

@@ -207,6 +207,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ensure_task(service, task_id)
         return service.context_views(task_id)
 
+    @app.get("/observability")
+    def telemetry_overview(request: Request, mode: Literal["demo", "openai"] | None = None):
+        return svc(request).telemetry.report(mode=mode)
+
+    @app.get("/tasks/{task_id}/trace")
+    def task_trace(task_id: str, request: Request):
+        service = svc(request)
+        ensure_task(service, task_id)
+        return service.telemetry.report(task_id)
+
     def memory_error(exc):
         code = 409 if isinstance(exc, MemoryConflict) else 404 if isinstance(exc, KeyError) else 422
         return HTTPException(code, str(exc))
